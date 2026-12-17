@@ -51,21 +51,9 @@ jobs:
           GEN=app/src/main/cpp/genesis_plus_gx/gen_core.c
           test -f "$GEN"
           if ! grep -q "uint8_t cart_size" "$GEN"; then
-            python3 - <<'PY'
-from pathlib import Path
-p = Path("app/src/main/cpp/genesis_plus_gx/gen_core.c")
-t = p.read_text()
-needle = "sms_ntsc_t *sms_ntsc = NULL;"
-if needle in t and "uint8_t cart_size" not in t:
-    t = t.replace(
-        needle,
-        needle + "\n\n/* Sega CD cartridge size id (0 = disabled RAM cart) */\nuint8_t cart_size = 0;"
-    )
-    p.write_text(t)
-    print("Patched cart_size into gen_core.c")
-else:
-    print("cart_size already present or needle missing; needle=", needle in t)
-PY
+            python3 -c "from pathlib import Path; p=Path('app/src/main/cpp/genesis_plus_gx/gen_core.c'); t=p.read_text(); n='sms_ntsc_t *sms_ntsc = NULL;'; t=t.replace(n, n+'\n\n/* Sega CD cartridge size id */\nuint8_t cart_size = 0;') if n in t and 'uint8_t cart_size' not in t else t; p.write_text(t); print('patched')"
+          else
+            echo "cart_size already present"
           fi
           grep -n "cart_size" "$GEN"
 
