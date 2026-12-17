@@ -4,15 +4,6 @@ on:
   push:
     branches: [main, master]
   workflow_dispatch:
-    inputs:
-      abi:
-        description: "Target ABI"
-        required: false
-        default: "all"
-        type: choice
-        options:
-          - all
-          - arm64-v8a
 
 permissions:
   contents: write
@@ -28,54 +19,55 @@ jobs:
       - name: Unpack project from source.zip
         run: |
           set -euo pipefail
-          if [ ! -f source.zip ]; then
-            echo "ERROR: source.zip not found in repo root."
-            ls -la
-            exit 1
-          fi
-
-          # Keep a copy of the workflow files, then clear workspace except source.zip
+          test -f source.zip
           mkdir -p /tmp/keep-workflows
           if [ -d .github/workflows ]; then
             cp -a .github/workflows/. /tmp/keep-workflows/ || true
           fi
-
-          # Extract project into a clean directory
           rm -rf /tmp/blast_src
           mkdir -p /tmp/blast_src
           unzip -q source.zip -d /tmp/blast_src
-
-          # If zip has a single top-level folder, use that; otherwise use extract root
           SRC="/tmp/blast_src"
           if [ "$(find /tmp/blast_src -mindepth 1 -maxdepth 1 | wc -l)" = "1" ] \
              && [ -d "$(find /tmp/blast_src -mindepth 1 -maxdepth 1)" ]; then
             SRC="$(find /tmp/blast_src -mindepth 1 -maxdepth 1 -type d)"
           fi
-
-          echo "Source tree:"
-          ls -la "$SRC"
-
-          # Wipe workspace contents except source.zip, then copy project files
           find . -mindepth 1 -maxdepth 1 ! -name 'source.zip' -exec rm -rf {} +
-
-          # Copy everything from project (including hidden files)
           shopt -s dotglob
           cp -a "$SRC"/* .
           shopt -u dotglob
-
-          # Restore the workflow we are running (in case zip overwrote it)
           mkdir -p .github/workflows
           cp -a /tmp/keep-workflows/. .github/workflows/ 2>/dev/null || true
-
-          # Sanity checks
           test -f settings.gradle.kts
           test -f app/build.gradle.kts
           test -f gradlew
           chmod +x gradlew
           chmod +x scripts/*.sh 2>/dev/null || true
-
-          echo "Project root after unpack:"
           ls -la
+
+      - name: Patch missing native symbol cart_size
+        run: |
+          set -euo pipefail
+          GEN=app/src/main/cpp/genesis_plus_gx/gen_core.c
+          test -f "$GEN"
+          if ! grep -q "uint8_t cart_size" "$GEN"; then
+            python3 - <<'PY'
+from pathlib import Path
+p = Path("app/src/main/cpp/genesis_plus_gx/gen_core.c")
+t = p.read_text()
+needle = "sms_ntsc_t *sms_ntsc = NULL;"
+if needle in t and "uint8_t cart_size" not in t:
+    t = t.replace(
+        needle,
+        needle + "\n\n/* Sega CD cartridge size id (0 = disabled RAM cart) */\nuint8_t cart_size = 0;"
+    )
+    p.write_text(t)
+    print("Patched cart_size into gen_core.c")
+else:
+    print("cart_size already present or needle missing; needle=", needle in t)
+PY
+          fi
+          grep -n "cart_size" "$GEN"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -83,7 +75,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Install Android SDK, NDK 26.1, CMake 3.22.1
+      - name: Install Android SDK, NDK, CMake
         run: |
           set -euo pipefail
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
@@ -108,16 +100,14 @@ jobs:
           set -o pipefail
           "$SDKMANAGER" --sdk_root="$SDK_DIR" \
             "platform-tools" \
-            "platforms;android-36.1" \
-            "platforms;android-36" \
             "platforms;android-35" \
-            "build-tools;36.0.0" \
+            "platforms;android-36" \
+            "build-tools;35.0.0" \
             "ndk;26.1.10909125" \
             "cmake;3.22.1"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$SDK_DIR/ndk/26.1.10909125" >> "$GITHUB_ENV"
-          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -125,17 +115,9 @@ jobs:
           gradle-version: "9.3.1"
           validate-wrappers: false
 
-      - name: Prepare gradlew
+      - name: Prepare tools
         run: |
-          if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
-            chmod +x ./gradlew
-            echo "GRADLE_CMD=./gradlew" >> "$GITHUB_ENV"
-          else
-            echo "GRADLE_CMD=gradle" >> "$GITHUB_ENV"
-          fi
-
-      - name: Prepare debug keystore
-        run: |
+          chmod +x ./gradlew
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
               -keystore debug.keystore \
@@ -150,11 +132,15 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          GRADLE_ARGS=(:app:assembleDebug --no-daemon --console=plain --stacktrace)
-          if [ "${{ inputs.abi }}" = "arm64-v8a" ]; then
-            GRADLE_ARGS+=(-PabiFilter=arm64-v8a)
+          set +e
+          ./gradlew :app:assembleDebug -PabiFilter=arm64-v8a --no-daemon --stacktrace 2>&1 | tee /tmp/gradle-build.log
+          CODE=${PIPESTATUS[0]}
+          set -e
+          if [ "$CODE" -ne 0 ]; then
+            echo "========== LAST 120 LINES =========="
+            tail -n 120 /tmp/gradle-build.log
+            exit "$CODE"
           fi
-          "$GRADLE_CMD" "${GRADLE_ARGS[@]}"
 
       - name: Verify native library in APK
         run: |
