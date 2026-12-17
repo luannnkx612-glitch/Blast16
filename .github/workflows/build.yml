@@ -30,31 +30,51 @@ jobs:
           set -euo pipefail
           if [ ! -f source.zip ]; then
             echo "ERROR: source.zip not found in repo root."
-            echo "Upload Blast16-source.zip and rename it to source.zip"
             ls -la
             exit 1
           fi
-          # Extract into a temp dir then move to workspace root carefully
-          mkdir -p _src
-          unzip -q source.zip -d _src
-          # If zip has a single top folder, flatten it
-          if [ "$(find _src -mindepth 1 -maxdepth 1 | wc -l)" = "1" ] && [ -d "$(find _src -mindepth 1 -maxdepth 1)" ]; then
-            TOP="$(find _src -mindepth 1 -maxdepth 1 -type d)"
-            shopt -s dotglob
-            mv "$TOP"/* .
-            shopt -u dotglob
-          else
-            shopt -s dotglob
-            mv _src/* .
-            shopt -u dotglob
+
+          # Keep a copy of the workflow files, then clear workspace except source.zip
+          mkdir -p /tmp/keep-workflows
+          if [ -d .github/workflows ]; then
+            cp -a .github/workflows/. /tmp/keep-workflows/ || true
           fi
-          rm -rf _src
-          # Do not leave the zip in the build tree conflicting
+
+          # Extract project into a clean directory
+          rm -rf /tmp/blast_src
+          mkdir -p /tmp/blast_src
+          unzip -q source.zip -d /tmp/blast_src
+
+          # If zip has a single top-level folder, use that; otherwise use extract root
+          SRC="/tmp/blast_src"
+          if [ "$(find /tmp/blast_src -mindepth 1 -maxdepth 1 | wc -l)" = "1" ] \
+             && [ -d "$(find /tmp/blast_src -mindepth 1 -maxdepth 1)" ]; then
+            SRC="$(find /tmp/blast_src -mindepth 1 -maxdepth 1 -type d)"
+          fi
+
+          echo "Source tree:"
+          ls -la "$SRC"
+
+          # Wipe workspace contents except source.zip, then copy project files
+          find . -mindepth 1 -maxdepth 1 ! -name 'source.zip' -exec rm -rf {} +
+
+          # Copy everything from project (including hidden files)
+          shopt -s dotglob
+          cp -a "$SRC"/* .
+          shopt -u dotglob
+
+          # Restore the workflow we are running (in case zip overwrote it)
+          mkdir -p .github/workflows
+          cp -a /tmp/keep-workflows/. .github/workflows/ 2>/dev/null || true
+
+          # Sanity checks
           test -f settings.gradle.kts
           test -f app/build.gradle.kts
           test -f gradlew
-          chmod +x gradlew scripts/*.sh 2>/dev/null || true
-          echo "Project root contents:"
+          chmod +x gradlew
+          chmod +x scripts/*.sh 2>/dev/null || true
+
+          echo "Project root after unpack:"
           ls -la
 
       - name: Set up JDK 21
